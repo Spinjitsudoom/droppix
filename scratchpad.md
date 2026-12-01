@@ -6,6 +6,15 @@ Spacedesk-like system: turn an Android tablet (or Linux desktop client) into a *
 
 License: MIT
 
+## Session note — 2026-12-01 (Android client review)
+
+Read the whole Android client; fixed and verified on the Nexus 10 / Redmi 9 (see lessons
+`android-client-review`, `decoders-hold-frames`, `adb-tunnel-lost-on-reenumeration`).
+Testing notes: `ANDROID_SERIAL` picks the device for the hosttest scripts; `flip.py` (red→green
+once, then still) catches decoders that hold frames; freezing the user-owned adb server with
+SIGSTOP simulates a vanished PC on the tunnel path; Android 5.1's `input swipe` lifts at the last
+MOVE, not the end point. Open: verify `IdleRefresh` on the Redmi (the Nexus never held frames).
+
 ## Session note — 2026-11-26 (real-hardware QA pass before the next release)
 
 User asked for everything to "work like a charm" before the next release (no orientation/touch

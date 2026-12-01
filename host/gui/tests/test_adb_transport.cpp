@@ -63,3 +63,34 @@ TEST(AdbTransport, HandlesMultipleReadyDevices) {
   const auto ready = parse_ready_serials(out);
   EXPECT_EQ(ready.size(), 2);
 }
+
+// `adb devices -l`: space-separated, with a transport_id that changes on every reconnect.
+TEST(AdbTransport, ParsesDevicesWithTheirConnection) {
+  const QString out =
+      "List of devices attached\n"
+      "R32D204ZH6J            device usb:1-4 product:mantaray model:Nexus_10 device:manta transport_id:7\n"
+      "d44407270407           unauthorized usb:1-6 transport_id:8\n"
+      "emulator-5554          device product:sdk model:sdk transport_id:3\n";
+  const auto d = parse_ready_devices(out);
+  ASSERT_EQ(d.size(), 2);
+  EXPECT_EQ(d.value("R32D204ZH6J"), "7");
+  EXPECT_EQ(d.value("emulator-5554"), "3");
+  EXPECT_FALSE(d.contains("d44407270407"));   // not authorized: no adb reverse possible
+}
+
+TEST(AdbTransport, OldAdbWithoutTransportIdStillParses) {
+  const auto d = parse_ready_devices("List of devices attached\nR32D204ZH6J  device usb:1-4\n");
+  ASSERT_EQ(d.size(), 1);
+  EXPECT_EQ(d.value("R32D204ZH6J"), "");
+}
+
+TEST(AdbTransport, AReconnectedDeviceNeedsItsTunnelAgain) {
+  // Switching the tablet into accessory mode re-enumerates it between two polls under the
+  // same serial; adb drops its reverse rules, so the client's 127.0.0.1 dial was refused
+  // forever because the serial alone looked "already tunnelled" (Nexus 10, 2026-12-01).
+  QMap<QString, QString> tunnelled{{"R32D204ZH6J", "7"}, {"other", "2"}};
+  QMap<QString, QString> present{{"R32D204ZH6J", "9"}, {"other", "2"}, {"new", "11"}};
+  QStringList need = devices_needing_tunnel(present, tunnelled);
+  need.sort();
+  EXPECT_EQ(need, (QStringList{"R32D204ZH6J", "new"}));
+}

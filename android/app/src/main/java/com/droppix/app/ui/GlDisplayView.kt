@@ -176,25 +176,28 @@ class GlDisplayView @JvmOverloads constructor(context: Context, attrs: Attribute
             if (now - lastMoveSentMs < moveMinIntervalMs) return true
             lastMoveSentMs = now
         }
-        val contacts = if (masked == MotionEvent.ACTION_CANCEL) {
-            emptyList()
-        } else {
-            // On a finger lift, exclude the pointer that is going up from the active set.
-            val liftIdx = if (masked == MotionEvent.ACTION_UP || masked == MotionEvent.ACTION_POINTER_UP)
-                event.actionIndex else -1
-            val list = ArrayList<Contact>(event.pointerCount)
-            for (i in 0 until event.pointerCount) {
-                if (i == liftIdx) continue
-                val xn = normX(event.getX(i))
-                val yn = normY(event.getY(i))
-                // Pressure 0..1023 (capacitive screens report an approximation).
-                val pn = (event.getPressure(i).coerceIn(0f, 1f) * 1023f).toInt()
-                list.add(Contact(event.getPointerId(i), xn, yn, pn))
-            }
-            list
-        }
+        val lifting = masked == MotionEvent.ACTION_UP || masked == MotionEvent.ACTION_POINTER_UP
+        // The lift message carries no position for the finger going up, and the last MOVE sent
+        // is not where it lifted: the throttle may have held moves back, and Android resamples
+        // MOVEs (extrapolating a few ms ahead, so they can overshoot). Send where every finger
+        // really is at the lift first, or a drag ends short of, or past, the finger.
+        if (lifting) l.onTouch(contactsOf(event, -1))
+        val contacts = if (masked == MotionEvent.ACTION_CANCEL) emptyList()
+                       else contactsOf(event, if (lifting) event.actionIndex else -1)
         l.onTouch(contacts)
         return true
+    }
+
+    /** Every pointer of [event] as contacts, leaving out [skipIdx] (a finger lifting), or none. */
+    private fun contactsOf(event: MotionEvent, skipIdx: Int): List<Contact> {
+        val list = ArrayList<Contact>(event.pointerCount)
+        for (i in 0 until event.pointerCount) {
+            if (i == skipIdx) continue
+            // Pressure 0..1023 (capacitive screens report an approximation).
+            val pn = (event.getPressure(i).coerceIn(0f, 1f) * 1023f).toInt()
+            list.add(Contact(event.getPointerId(i), normX(event.getX(i)), normY(event.getY(i)), pn))
+        }
+        return list
     }
 
     // Physical/Bluetooth hardware keyboard. Unmapped keys (KeyMap.toEvdev == 0) fall through to
@@ -282,7 +285,11 @@ class GlDisplayView @JvmOverloads constructor(context: Context, attrs: Attribute
     // deliveredSurface so the surface is never delivered twice.
     fun setSurfaceListener(l: SurfaceListener?) {
         surfaceListener = l
-        if (l != null) post { maybeDeliverSurface() }
+        // A new listener must get the surface even if it is the one delivered before: the
+        // activity drops its listener (and stops streaming) on pause, and a pause that doesn't
+        // destroy the surface (a dialog-style activity on top) never got it back on resume.
+        if (l == null) deliveredSurface = null
+        else post { maybeDeliverSurface() }
     }
 
     // GLSurfaceView already implements SurfaceHolder.Callback internally to drive its GL

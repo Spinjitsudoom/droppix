@@ -38,6 +38,15 @@ object KeyMap {
         KeyEvent.KEYCODE_F4 -> 62; KeyEvent.KEYCODE_F5 -> 63; KeyEvent.KEYCODE_F6 -> 64
         KeyEvent.KEYCODE_F7 -> 65; KeyEvent.KEYCODE_F8 -> 66; KeyEvent.KEYCODE_F9 -> 67
         KeyEvent.KEYCODE_F10 -> 68; KeyEvent.KEYCODE_F11 -> 87; KeyEvent.KEYCODE_F12 -> 88
+        // Numpad and lock keys from a Bluetooth/USB keyboard.
+        KeyEvent.KEYCODE_NUMPAD_0 -> 82; KeyEvent.KEYCODE_NUMPAD_1 -> 79; KeyEvent.KEYCODE_NUMPAD_2 -> 80
+        KeyEvent.KEYCODE_NUMPAD_3 -> 81; KeyEvent.KEYCODE_NUMPAD_4 -> 75; KeyEvent.KEYCODE_NUMPAD_5 -> 76
+        KeyEvent.KEYCODE_NUMPAD_6 -> 77; KeyEvent.KEYCODE_NUMPAD_7 -> 71; KeyEvent.KEYCODE_NUMPAD_8 -> 72
+        KeyEvent.KEYCODE_NUMPAD_9 -> 73; KeyEvent.KEYCODE_NUMPAD_DOT -> 83
+        KeyEvent.KEYCODE_NUMPAD_ENTER -> 96; KeyEvent.KEYCODE_NUMPAD_ADD -> 78
+        KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> 74; KeyEvent.KEYCODE_NUMPAD_MULTIPLY -> 55
+        KeyEvent.KEYCODE_NUMPAD_DIVIDE -> 98; KeyEvent.KEYCODE_NUM_LOCK -> 69
+        KeyEvent.KEYCODE_SCROLL_LOCK -> 70; KeyEvent.KEYCODE_SYSRQ -> 99; KeyEvent.KEYCODE_BREAK -> 119
         else -> 0
     }
 }

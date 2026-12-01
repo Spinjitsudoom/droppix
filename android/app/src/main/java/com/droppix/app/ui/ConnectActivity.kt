@@ -210,6 +210,7 @@ class ConnectActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        updateReconnectRow()   // the last PC may have changed while a stream was open
         // Back on this screen with no USB stream running (it ended, or was left): the accessory
         // may be adopted again. The flag only guards a launch already in flight; it used to stay
         // set forever, so after the first USB session the tablet never picked the cable up again
@@ -354,6 +355,7 @@ class ConnectActivity : AppCompatActivity() {
             }
             val cert = captured
             runOnUiThread {
+                if (isFinishing) return@runOnUiThread   // a dialog on a closing screen crashes
                 if (!ok || cert == null) {
                     Toast.makeText(this, "Could not reach $host", Toast.LENGTH_SHORT).show()
                 } else if (presetCode != null) {

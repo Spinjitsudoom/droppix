@@ -4,7 +4,10 @@
 #include <QElapsedTimer>
 #include <QPointer>
 #include <QProcess>
+#include <QMap>
+#include <QMap>
 #include <QSet>
+#include <QStringList>
 #include <QString>
 #include <QTimer>
 #include <QMetaType>
@@ -23,6 +26,14 @@ struct AdbClient {
 // reports "unauthorized", and one mid-handshake reports "offline". Tunnelling either fails,
 // and treating them as done would skip the device forever once it did come ready.
 QSet<QString> parse_ready_serials(const QString& devices_output);
+// `adb devices -l` output -> ready serial -> adb's transport_id for that connection ("" when an
+// old adb doesn't print one). The id changes on every reconnect, which the serial does not.
+QMap<QString, QString> parse_ready_devices(const QString& devices_l_output);
+// Ready devices whose tunnel is missing, or was set up on an earlier connection: switching a
+// tablet into accessory mode re-enumerates it under the same serial and adb drops its reverse
+// rules with the old connection.
+QStringList devices_needing_tunnel(const QMap<QString, QString>& present,
+                                   const QMap<QString, QString>& tunnelled);
 
 // The adb USB transport: discovers attached tablets, keeps their reverse tunnels alive, and
 // starts a session on one without anybody touching the tablet.
@@ -59,7 +70,7 @@ class AdbTransport : public QObject {
 
  private:
   void poll();                          // `adb devices` -> tunnel any device we have not done
-  void applyTo(const QString& serial);
+  void applyTo(const QString& serial, const QString& connection);
   void resolveModel(const QString& serial);
 
   QTimer timer_;
@@ -67,7 +78,9 @@ class AdbTransport : public QObject {
   QElapsedTimer pollClock_;
   int port_ = 0;
   bool adbMissing_ = false;      // stop nagging once we know adb is not installed
-  QSet<QString> tunnelled_;      // serials currently carrying our reverse tunnel
+  // serial -> the adb connection (transport_id) our reverse tunnel was set up on
+  QMap<QString, QString> tunnelled_;
+  QMap<QString, QString> present_;   // latest poll: ready serial -> transport_id
   QHash<QString, QString> models_;   // serial -> ro.product.model (cached; one lookup each)
   QList<AdbClient> clients_;
 };

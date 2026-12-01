@@ -213,6 +213,7 @@ add_executable(droppix_tests
   tests/test_mt_slots.cpp
   tests/test_tap_gesture.cpp
   tests/test_touch_gate.cpp
+  tests/test_idle_refresh.cpp
   tests/test_monitor_geometry.cpp
   tests/test_orientation.cpp
   tests/test_audio_streamer.cpp

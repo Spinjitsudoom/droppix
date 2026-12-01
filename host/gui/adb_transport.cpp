@@ -1,4 +1,5 @@
 #include "adb_transport.h"
+#include <QRegularExpression>
 
 #include <QHash>
 #include <QProcess>
@@ -21,6 +22,30 @@ QSet<QString> parse_ready_serials(const QString& devices_output) {
     ready.insert(cols[0].trimmed());
   }
   return ready;
+}
+
+QMap<QString, QString> parse_ready_devices(const QString& out) {
+  QMap<QString, QString> ready;
+  for (const QString& line : out.split('\n')) {
+    const QString l = line.trimmed();
+    if (l.isEmpty() || l.startsWith("List of devices") || l.startsWith('*')) continue;
+    const QStringList cols = l.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+    if (cols.size() < 2 || cols[1] != "device") continue;   // skip unauthorized / offline
+    QString connection;
+    for (const QString& c : cols)
+      if (c.startsWith("transport_id:")) connection = c.mid(13);
+    ready.insert(cols[0], connection);
+  }
+  return ready;
+}
+
+QStringList devices_needing_tunnel(const QMap<QString, QString>& present,
+                                   const QMap<QString, QString>& tunnelled) {
+  QStringList need;
+  for (auto it = present.begin(); it != present.end(); ++it)
+    if (!tunnelled.contains(it.key()) || tunnelled.value(it.key()) != it.value())
+      need.push_back(it.key());
+  return need;
 }
 
 AdbTransport::AdbTransport(QObject* parent) : QObject(parent) {
@@ -65,22 +90,23 @@ void AdbTransport::poll() {
     p->deleteLater();
     if (!timer_.isActive()) return;   // stop() ran while this poll was in flight
 
-    const QSet<QString> present = parse_ready_serials(out);
+    const QMap<QString, QString> present = parse_ready_devices(out);
+    present_ = present;
 
     // Forget devices that went away, so a replug re-applies the tunnel rather than being
-    // skipped as "already done".
+    // skipped as "already done". A reconnect between two polls (the accessory-mode switch)
+    // shows up as a new transport_id instead, and is re-applied too.
     for (auto it = tunnelled_.begin(); it != tunnelled_.end();)
-      it = present.contains(*it) ? std::next(it) : tunnelled_.erase(it);
-
-    for (const QString& serial : present) {
-      if (!tunnelled_.contains(serial)) applyTo(serial);
+      it = present.contains(it.key()) ? std::next(it) : tunnelled_.erase(it);
+    for (const QString& serial : devices_needing_tunnel(present, tunnelled_))
+      applyTo(serial, present.value(serial));
+    for (const QString& serial : present.keys())
       if (!models_.contains(serial)) resolveModel(serial);
-    }
 
     // Rebuild the advertised list and emit only on change, so the GUI's device list does
     // not churn (and lose the user's selection) twice a second.
     QList<AdbClient> next;
-    for (const QString& serial : present)
+    for (const QString& serial : present.keys())
       next.push_back({serial, models_.value(serial, serial)});
     std::sort(next.begin(), next.end(),
               [](const AdbClient& a, const AdbClient& b) { return a.serial < b.serial; });
@@ -98,17 +124,17 @@ void AdbTransport::poll() {
     timer_.stop();
     emit message("adb not found — the client's USB button needs it; tether/AOA still work");
   });
-  p->start("adb", {"devices"});
+  p->start("adb", {"devices", "-l"});
 }
 
-void AdbTransport::applyTo(const QString& serial) {
+void AdbTransport::applyTo(const QString& serial, const QString& connection) {
   const QString t = QString("tcp:%1").arg(port_);
   auto* p = new QProcess(this);
   connect(p, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-          [this, p, serial](int code, QProcess::ExitStatus st) {
+          [this, p, serial, connection](int code, QProcess::ExitStatus st) {
     const bool ok = (st == QProcess::NormalExit && code == 0);
     if (ok) {
-      tunnelled_.insert(serial);
+      tunnelled_.insert(serial, connection);
       emit message(QString("USB: %1 can now reach this PC on 127.0.0.1:%2").arg(serial).arg(port_));
     } else {
       // Left out of tunnelled_, so the next poll retries.
@@ -142,7 +168,7 @@ void AdbTransport::usbConnect(const QString& serial, int port) {
   connect(rev, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
           [this, rev, serial, port](int, QProcess::ExitStatus) {
     rev->deleteLater();
-    tunnelled_.insert(serial);
+    tunnelled_.insert(serial, present_.value(serial));
     // The tunnel must exist before the client dials, so the launch is chained off the
     // reverse finishing rather than fired alongside it.
     auto* app = new QProcess(this);

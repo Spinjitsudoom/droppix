@@ -94,7 +94,9 @@ class TransportClientTest {
         }
 
         try {
-            assertThrows(IllegalStateException::class.java) {
+            // Its own type: a broad IllegalStateException catch also caught unrelated failures
+            // and sent the user back to the connect screen as if unpaired.
+            assertThrows(NotPairedException::class.java) {
                 client.run(PIN_TEST_HOST, port, 100, 100, 320, 0, 0, 0, 8000, 0, 0, listener, { true }, tlsTrust = tlsTrust)
             }
         } finally {

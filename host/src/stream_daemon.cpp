@@ -16,6 +16,7 @@
 #include <sys/file.h>
 #include <thread>
 #include <unistd.h>
+#include "idle_refresh.h"
 
 namespace droppix {
 
@@ -327,6 +328,14 @@ bool StreamDaemon::run_until(const volatile std::sig_atomic_t& stop, int max_fra
   int cur_bitrate = sp.bitrate;
   bool dropping_for_backlog = false;
   int frames_dropped_backlog = 0;
+  // The last picture sent, re-encoded a few times once the screen goes still so a client's
+  // decoder releases the frames it holds back (see idle_refresh.h). Moved, never copied.
+  IdleRefresh idle_refresh;
+  Frame last_frame;
+  auto steady_now_ms = [] {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+  };
   while (!stop && !restart_for_orientation && tx_.connected()) {
     injector.tick();   // advances a time-spaced right-click (the loop wakes every <=8 ms with touch on)
     if (cfg_.live_overlay) {  // host-side overlay toggle changed -> tell the app (loop thread = single writer)
@@ -372,9 +381,20 @@ bool StreamDaemon::run_until(const volatile std::sig_atomic_t& stop, int max_fra
     }
     // With touch or audio on, poll tightly so input and audio are serviced promptly instead
     // of being gated by the up-to-1s damage-driven frame wait. Audio can start mid-session.
-    const int frame_timeout = (cfg_.touch || do_audio) ? 8 : 1000;
+    // A pending idle refresh also needs a short wait, to send it on time.
+    const int frame_timeout = (cfg_.touch || do_audio || idle_refresh.pending()) ? 8 : 1000;
     Frame f = src_->next(frame_timeout);
-    if (!f.valid) { tx_.poll_control(); continue; }
+    if (!f.valid) {
+      if (idle_refresh.due(steady_now_ms()) && last_frame.valid && !dropping_for_backlog &&
+          frame_fits_session(last_frame, w, h)) {
+        const int64_t pts = std::chrono::duration_cast<std::chrono::microseconds>(
+                                std::chrono::steady_clock::now() - t0).count();
+        for (auto& pkt : enc_.encode(last_frame, pts))
+          if (!tx_.send_video(pkt.pts_us, pkt.keyframe, pkt.data)) break;
+      }
+      tx_.poll_control();
+      continue;
+    }
     if (!frame_fits_session(f, w, h)) {
       // The screen mode changed under the session. The encoder, the client's decoder and
       // the touch mapping are all sized for w x h, so restart the session: the source is
@@ -447,6 +467,8 @@ bool StreamDaemon::run_until(const volatile std::sig_atomic_t& stop, int max_fra
       send_ms.add(std::chrono::duration<double, std::milli>(
           std::chrono::steady_clock::now() - send_t0).count());
     ++frames_since_report;
+    idle_refresh.on_frame(steady_now_ms());
+    last_frame = std::move(f);   // f is not used past this point
 
     auto now = std::chrono::steady_clock::now();
     double elapsed_s = std::chrono::duration<double>(now - last_report).count();

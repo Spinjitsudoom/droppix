@@ -40,6 +40,9 @@ class StreamActivity : Activity(), GlDisplayView.SurfaceListener {
         // reopened (see TransportClient.runOverChannel). The PC normally answers a HELLO with
         // CONFIG in 1-3 s (building its virtual screen); USB needs no approval step.
         private const val AOA_CONFIG_TIMEOUT_MS = 8_000L
+        // A streaming PC is never quiet this long (it pings, and answers our pings, every
+        // second); past it the PC is gone, and the session is ended and retried.
+        private const val SILENCE_TIMEOUT_MS = 6_000L
         private val aoaInstances = java.util.concurrent.atomic.AtomicInteger(0)
         // An accessory can only be opened once; ConnectActivity must not start a second stream
         // screen for it while one (e.g. the system-launched one, in its own task) exists.
@@ -368,7 +371,8 @@ class StreamActivity : Activity(), GlDisplayView.SurfaceListener {
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         // Back should close the overlay, not drop the session the user is looking at.
-        if (settingsPanel.isOpen) settingsPanel.hide() else super.onBackPressed()
+        val panel = openedSettingsPanel
+        if (panel?.isOpen == true) panel.hide() else super.onBackPressed()
     }
 
     override fun onResume() {
@@ -572,7 +576,8 @@ class StreamActivity : Activity(), GlDisplayView.SurfaceListener {
                             listener, { running.get() }, stats,
                             name = DeviceIdentity.displayName(this@StreamActivity),
                             id = DeviceIdentity.stableId(this@StreamActivity),
-                            configTimeoutMs = AOA_CONFIG_TIMEOUT_MS)
+                            configTimeoutMs = AOA_CONFIG_TIMEOUT_MS,
+                            silenceTimeoutMs = SILENCE_TIMEOUT_MS)
                         Log.i(TAG, "aoa: session ended")
                     } catch (e: Exception) {
                         Log.w(TAG, "aoa: attempt $attempt ended: ${e.message}")
@@ -603,12 +608,12 @@ class StreamActivity : Activity(), GlDisplayView.SurfaceListener {
                             listener, { running.get() }, stats,
                             name = DeviceIdentity.displayName(this@StreamActivity),
                             id = DeviceIdentity.stableId(this@StreamActivity),
-                            tlsTrust = tlsTrust)
+                            tlsTrust = tlsTrust, silenceTimeoutMs = SILENCE_TIMEOUT_MS)
                         Log.i(TAG, "stream session ended")
                     } catch (e: CertChangedException) {
                         Log.w(TAG, "cert changed for $host: ${e.message}")
                         if (running.getAndSet(false)) runOnUiThread { showCertChangedDialog(tlsTrust) }
-                    } catch (e: IllegalStateException) {
+                    } catch (e: com.droppix.app.net.NotPairedException) {
                         Log.w(TAG, "not paired for $host: ${e.message}")
                         if (running.getAndSet(false)) runOnUiThread { finish() }
                     } catch (e: Exception) {

@@ -12,6 +12,9 @@ import javax.net.ssl.X509TrustManager
 /** Thrown when a peer's pinned certificate fingerprint changes (host re-imaged, MITM, etc.). */
 class CertChangedException(host: String) : IOException("certificate for $host changed from pinned value")
 
+/** Thrown when connecting to a host this tablet has never paired with. */
+class NotPairedException(host: String) : IOException("not paired with $host")
+
 /** Lowercase hex SHA-256 of the certificate's DER encoding — the value we pin. */
 fun certFingerprint(cert: X509Certificate): String {
     val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)

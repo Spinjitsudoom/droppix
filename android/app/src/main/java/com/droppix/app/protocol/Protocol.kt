@@ -147,27 +147,44 @@ object Protocol {
 }
 
 class MessageParser {
-    private var buf = ByteArray(0)
-    private var pos = 0
+    // Pending bytes are buf[start until end]. feed() appends in place, compacting or growing only
+    // when out of room, so a large message arriving in many reads costs linear copying. (It used
+    // to rebuild the whole buffer on every read: O(n^2) on a big keyframe.)
+    private var buf = ByteArray(64 * 1024)
+    private var start = 0
+    private var end = 0
     private val maxMessage = 64 * 1024 * 1024  // mirror host sanity cap
 
     fun feed(data: ByteArray, n: Int) {
-        buf = buf.plus(data.copyOfRange(0, n))  // buf.plus already allocates a fresh array
+        if (end + n > buf.size) {
+            val pending = end - start
+            if (pending + n > buf.size) {
+                var cap = buf.size
+                while (cap < pending + n) cap *= 2
+                buf = buf.copyOfRange(start, start + pending).copyOf(cap)
+            } else {
+                System.arraycopy(buf, start, buf, 0, pending)
+            }
+            start = 0
+            end = pending
+        }
+        System.arraycopy(data, 0, buf, end, n)
+        end += n
     }
 
     fun next(): ParsedMessage? {
         while (true) {
-            if (buf.size - pos < 4) return null
-            val len = ((buf[pos].toInt() and 0xFF) shl 24) or
-                      ((buf[pos+1].toInt() and 0xFF) shl 16) or
-                      ((buf[pos+2].toInt() and 0xFF) shl 8) or
-                      (buf[pos+3].toInt() and 0xFF)
-            if (len < 1 || len > maxMessage) { pos += 4; continue }
-            if (buf.size - pos < 4 + len) return null
-            val type = MsgType.fromCode(buf[pos + 4].toInt() and 0xFF)
-            val body = buf.copyOfRange(pos + 5, pos + 4 + len)
-            pos += 4 + len
-            if (pos > 65536) { buf = buf.copyOfRange(pos, buf.size); pos = 0 }
+            if (end - start < 4) return null
+            val len = ((buf[start].toInt() and 0xFF) shl 24) or
+                      ((buf[start+1].toInt() and 0xFF) shl 16) or
+                      ((buf[start+2].toInt() and 0xFF) shl 8) or
+                      (buf[start+3].toInt() and 0xFF)
+            if (len < 1 || len > maxMessage) { start += 4; continue }
+            if (end - start < 4 + len) return null
+            val type = MsgType.fromCode(buf[start + 4].toInt() and 0xFF)
+            val body = buf.copyOfRange(start + 5, start + 4 + len)
+            start += 4 + len
+            if (start == end) { start = 0; end = 0 }
             if (type == null) continue   // unknown type: skip
             return ParsedMessage(type, body)
         }

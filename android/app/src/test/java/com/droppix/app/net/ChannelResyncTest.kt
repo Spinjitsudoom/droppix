@@ -66,3 +66,38 @@ class ChannelResyncTest {
         assertTrue(System.currentTimeMillis() - started >= 1_000)
     }
 }
+
+class SilentHostTest {
+    /** Delivers [first], then blocks forever, like a USB accessory whose PC died. */
+    private class ThenNothing(private val first: ByteArray) : java.io.InputStream() {
+        private var sent = false
+        @Volatile private var closed = false
+        override fun read(): Int = throw UnsupportedOperationException()
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (!sent) { sent = true; first.copyInto(b, off); return first.size }
+            while (!closed) Thread.sleep(20)
+            throw java.io.IOException("closed")
+        }
+        override fun close() { closed = true }
+    }
+
+    @Test fun aPcThatGoesSilentEndsTheSession() {
+        // A read on the USB accessory has no timeout: a PC that died left the tablet frozen
+        // on its last picture for good. Once streaming, silence ends the session.
+        val config = Protocol.encodeMessage(MsgType.CONFIG,
+            byteArrayOf(0, 0, 3, 0, 0, 0, 1, 0xe0.toByte(), 0, 0, 0, 60, 0, 0, 0, 0))
+        val started = System.currentTimeMillis()
+        var failure: Exception? = null
+        try {
+            TransportClient().runOverChannel(ThenNothing(config), java.io.ByteArrayOutputStream(),
+                768, 480, 320, 60, 0, 0, 8000, 0, 0,
+                object : StreamListener {
+                    override fun onConfig(config: Protocol.Config) {}
+                    override fun onVideo(video: Protocol.Video) {}
+                },
+                { System.currentTimeMillis() - started < 10_000 }, silenceTimeoutMs = 500)
+        } catch (e: Exception) { failure = e }
+        val took = System.currentTimeMillis() - started
+        assertTrue("should give up on a silent PC, took $took ms ($failure)", failure != null && took < 3_000)
+    }
+}

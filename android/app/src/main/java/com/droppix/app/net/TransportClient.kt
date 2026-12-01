@@ -125,7 +125,7 @@ class TransportClient {
             wallCol: Int, wallRow: Int,
             listener: StreamListener, isRunning: () -> Boolean,
             stats: StatsSink? = null, pingIntervalMs: Long = 1000,
-            name: String = "", id: String = "", tlsTrust: TlsTrust) {
+            name: String = "", id: String = "", tlsTrust: TlsTrust, silenceTimeoutMs: Long = 0) {
         var serverCert: X509Certificate? = null
         val socket = tlsTrust.socketFactory { cert -> serverCert = cert }.createSocket() as SSLSocket
         try {
@@ -135,11 +135,11 @@ class TransportClient {
             socket.startHandshake()
 
             if (host != "127.0.0.1") {
-                val cert = serverCert ?: throw IllegalStateException("no server certificate captured")
+                val cert = serverCert ?: throw java.io.IOException("no server certificate captured")
                 val fp = certFingerprint(cert)
                 val pinned = tlsTrust.pinnedFp(host)
                 when {
-                    pinned == null -> throw IllegalStateException("not paired")
+                    pinned == null -> throw NotPairedException(host)
                     pinned != fp -> throw CertChangedException(host)
                 }
             }
@@ -148,7 +148,7 @@ class TransportClient {
             runOverChannel(socket.getInputStream(), socket.getOutputStream(),
                 width, height, density, fps, audioWanted, orientationCode, bitrateKbps,
                 wallCol, wallRow,
-                listener, isRunning, stats, pingIntervalMs, name, id)
+                listener, isRunning, stats, pingIntervalMs, name, id, silenceTimeoutMs = silenceTimeoutMs)
         } finally {
             try { socket.close() } catch (_: Exception) {}
         }
@@ -162,11 +162,41 @@ class TransportClient {
                        wallCol: Int, wallRow: Int,
                        listener: StreamListener, isRunning: () -> Boolean,
                        stats: StatsSink? = null, pingIntervalMs: Long = 1000,
-                       name: String = "", id: String = "", configTimeoutMs: Long = 0) {
+                       name: String = "", id: String = "", configTimeoutMs: Long = 0,
+                       silenceTimeoutMs: Long = 0) {
+        val helloAt = System.currentTimeMillis()
+        // Shared with the watchdog thread.
+        val gotConfig = java.util.concurrent.atomic.AtomicBoolean(false)
+        val lastRxMs = java.util.concurrent.atomic.AtomicLong(helloAt)
+        val stallReason = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        // Why this session is stuck, or null:
+        //  - no CONFIG long after the HELLO: over USB this reader may have opened in the middle
+        //    of one of the PC's messages and be waiting on a length that is really picture data;
+        //  - nothing at all from the PC while streaming: it died or vanished (the PC pings or
+        //    answers our pings every second, so a live one is never quiet this long).
+        // A fresh open re-sends HELLO, which the PC answers with a new session.
+        fun stalled(nowMs: Long): String? = when {
+            configTimeoutMs > 0 && !gotConfig.get() && nowMs - helloAt > configTimeoutMs ->
+                "no CONFIG within $configTimeoutMs ms"
+            silenceTimeoutMs > 0 && gotConfig.get() && nowMs - lastRxMs.get() > silenceTimeoutMs ->
+                "nothing from the PC for $silenceTimeoutMs ms"
+            else -> null
+        }
+        // A USB accessory read has no timeout, so the loop below can't notice a stall itself
+        // while blocked: this closes the input, which wakes the read.
+        val watchdog = if (configTimeoutMs > 0 || silenceTimeoutMs > 0) Thread({
+            try {
+                while (true) {
+                    Thread.sleep(250)
+                    val why = stalled(System.currentTimeMillis()) ?: continue
+                    stallReason.set(why)
+                    try { input.close() } catch (_: Exception) {}
+                    break
+                }
+            } catch (_: InterruptedException) { /* session over */ }
+        }, "droppix-watchdog").apply { isDaemon = true; start() } else null
         try {
             out = output
-            val helloAt = System.currentTimeMillis()
-            var gotConfig = false
             synchronized(sendLock) {
                 output.write(Protocol.encodeMessage(MsgType.HELLO,
                     Protocol.encodeHello(Protocol.VERSION, width, height, density, name, id,
@@ -184,9 +214,7 @@ class TransportClient {
                 // the middle of one of the PC's messages and be waiting on a length that is
                 // really picture data. End the session; a fresh open re-sends HELLO, which the
                 // PC answers with a new session (see the host's client_restarted()).
-                if (configTimeoutMs > 0 && !gotConfig && nowMs - helloAt > configTimeoutMs) {
-                    throw java.io.IOException("no CONFIG within $configTimeoutMs ms")
-                }
+                stalled(nowMs)?.let { throw java.io.IOException(it) }
                 if (stats != null && nowMs - lastPing >= pingIntervalMs) {
                     synchronized(sendLock) {
                         output.write(Protocol.encodeMessage(MsgType.PING, longToBytes(System.nanoTime())))
@@ -195,13 +223,15 @@ class TransportClient {
                     lastPing = nowMs
                 }
                 val n = try { input.read(chunk) } catch (e: java.net.SocketTimeoutException) { 0 }
+                          catch (e: java.io.IOException) { throw stallReason.get()?.let { java.io.IOException(it) } ?: e }
                 if (n > 0) {
+                    lastRxMs.set(System.currentTimeMillis())
                     parser.feed(chunk, n)
                     var msg = parser.next()
                     while (msg != null) {
                         when (msg.type) {
                             MsgType.CONFIG -> Protocol.decodeConfig(msg.body)?.let {
-                                gotConfig = true
+                                gotConfig.set(true)
                                 listener.onConfig(it)
                             }
                             MsgType.VIDEO -> {
@@ -231,6 +261,7 @@ class TransportClient {
             }
         } finally {
             out = null
+            watchdog?.interrupt()
         }
     }
 }

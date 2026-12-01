@@ -176,4 +176,25 @@ class ProtocolTest {
         assertEquals(0x00.toByte(), b[28]); assertEquals(0x01.toByte(), b[29])
         assertEquals(6, Protocol.VERSION)
     }
+    @Test fun parserHandlesABigMessageInSmallChunksInLinearTime() {
+        // feed() used to re-copy everything pending on every chunk: a large keyframe arriving
+        // in 16 KB reads cost O(n^2) copying on the tablet's slow CPU.
+        val body = ByteArray(8 * 1024 * 1024) { (it % 251).toByte() }
+        val wire = Protocol.encodeMessage(MsgType.VIDEO, body) +
+                   Protocol.encodeMessage(MsgType.PING, ByteArray(8) { 7 })
+        val p = MessageParser()
+        val started = System.nanoTime()
+        var got: ParsedMessage? = null
+        var i = 0
+        while (i < wire.size) {
+            val n = minOf(4096, wire.size - i)
+            p.feed(wire.copyOfRange(i, i + n), n)
+            i += n
+            p.next()?.let { if (got == null) got = it else assertEquals(MsgType.PING, it.type) }
+        }
+        val ms = (System.nanoTime() - started) / 1_000_000
+        assertEquals(MsgType.VIDEO, got!!.type)
+        assertArrayEquals(body, got!!.body)
+        assertTrue("took $ms ms", ms < 2_000)
+    }
 }
